@@ -1,7 +1,8 @@
 # DeepSeek V4.1 Flash 去限制配方：雙 DGX Spark／GX10
 
-> **現行主力精度：`EXL3 2.70 bpw`（mixed-K EXL3 + MXFP8）＋ 原廠 `FP8` `attn.wo_b`（layers 10–35 去限制嫁接）＋ `FP8 KV Cache`（500K 視窗／1.99M tokens 容量）**  
-> **現行主力實測速度（2× DGX Spark／GB10，`cached=0`）**：短題單流 **`83.10 tok/s`**（峰值 `84.87`）｜改檔重構 **`95.29 tok/s`**（可選 C5 **`118.01`**）｜結構化 JSON **`109.04 tok/s`**｜3-stream 併發 **`147.19+ tok/s`**｜Cold 64K Prefill **`16.98s`（`3,832 tok/s`）**
+> **現行主力精度**：**EXL3 2.70 bpw**（mixed-K EXL3 + MXFP8）＋ 原廠 **FP8** `attn.wo_b`（layers 10–35 去限制嫁接）＋ **FP8 KV Cache**（500K 視窗／1.99M tokens 容量）
+>
+> **現行主力實測速度**（2× DGX Spark／GB10，`cached=0`）：短題單流 **`83.10 tok/s`**（峰值 `84.87`）｜ 改檔重構 **`95.29 tok/s`**（可選 C5 **`118.01`**）｜ 結構化 JSON **`109.04 tok/s`** ｜ 3-stream 併發 **`147.19+ tok/s`** ｜ Cold 64K Prefill **`16.98s`（`3,832 tok/s`）**
 
 兩台 NVIDIA DGX Spark／GB10（各 128 GB 統一記憶體、雙軌 200GbE RoCEv2 直連）上部署 **DeepSeek V4.1 Flash 1017 去限制（Abliterated）權重覆層** 的實戰配方與自研加速補丁。
 
