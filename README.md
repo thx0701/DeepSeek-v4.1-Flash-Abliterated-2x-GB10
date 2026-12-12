@@ -1,18 +1,19 @@
 # DeepSeek V4.1 Flash 去限制配方：雙 DGX Spark／GX10
 
-兩台 NVIDIA DGX Spark／GB10（各 128 GB 統一記憶體、雙軌 200GbE RoCEv2 直連）上部署 **DeepSeek V4.1 Flash 1017 去限制（Abliterated）權重覆層** 的實戰配方與自研加速補丁。本倉提供兩條完整驗收路線：
+> **現行主力精度：`EXL3 2.70 bpw`（mixed-K EXL3 + MXFP8）＋ 原廠 `FP8` `attn.wo_b`（layers 10–35 去限制嫁接）＋ `FP8 KV Cache`（500K 視窗／1.99M tokens 容量）**  
+> **現行主力實測速度（2× DGX Spark／GB10，`cached=0`）**：短題單流 **`83.10 tok/s`**（峰值 `84.87`）｜改檔重構 **`95.29 tok/s`**（可選 C5 **`118.01`**）｜結構化 JSON **`109.04 tok/s`**｜3-stream 併發 **`147.19+ tok/s`**｜Cold 64K Prefill **`16.98s`（`3,832 tok/s`）**
 
-- **路線 A（現行主力，推薦 Coding Agent／長上下文／併發／Vision）**：`sfxnz e22-perf7` vLLM（EXL3 2.70 bpw + MXFP8）＋ `drowzeys` FP8 `wo_b` 去限制嫁接 ＋ **S7 穩定高速配置**（Blackwell 一致性硬化版雙軌 200G RoCEv2 Direct All-Reduce，並停用上游 `e22-perf7` 引發 4K–20K+ 長上下文劣化與 prefix-cache 當機之實驗旗標；另保留可選 C5 GPU Suffix 改檔重構補丁）。
-- **路線 B（保留備援，偏極短題純單流／1M 視窗＋SSD 續接）**：TensorFold 原生 Zig 引擎（Mia EAQ v1.1 EXL3 2.9 bpw）＋ `drowzeys` Keys 去限制覆層 ＋ **雙 rail RoCE／`ENGRAM_LEAD=1`／`RDMA_CPUS=0`／48-row**。
-
-> **聲明**：本倉「去權重／去限制」均指對 attention output projection 套用去限制權重覆層（非 runtime GLP steering）；專案**不附**模型權重、Engram、覆層檔或容器映像，請自上游原作者取得。
+兩台 NVIDIA DGX Spark／GB10（各 128 GB 統一記憶體、雙軌 200GbE RoCEv2 直連）上部署 **DeepSeek V4.1 Flash 1017 去限制（Abliterated）權重覆層** 的實戰配方與自研加速補丁。
 
 ---
 
-## 最新實測速度總覽（2026-12-07，2× DGX Spark，`cached=0`）
+## ⚡ 現行精度與實測速度總覽（2026-12-07，2× DGX Spark，`cached=0`）
 
-| 關鍵指標 | 路線 A：`vLLM e22-perf7` ＋ **S7 正式穩定版**（2.7 bpw） | 路線 B：TensorFold **雙 rail 調校**（2.9 bpw） | 說明 |
-| --- | ---: | ---: | --- |
+| 項目 | 路線 A：**`vLLM e22-perf7` ＋ S7 正式穩定版（現行主力）** | 路線 B：**TensorFold 雙 rail 調校（保留備援）** | 說明 |
+| --- | --- | --- | --- |
+| **權重量化精度** | **`EXL3 2.70 bpw`**（`2.7bpw-mcg-hq` + MXFP8） | **`EXL3 2.90 bpw`**（Mia EAQ v1.1） | 路線 A routed experts 採 2.70 bpw |
+| **去限制與敏感層精度** | **原廠 `FP8` `attn.wo_b`**（layers 10–35 嫁接去限制） | `drowzeys` Keys 去限制覆層 | 非 runtime GLP steering，免重轉模型 |
+| **KV Cache／視窗** | **`FP8 KV Cache`**（`500K` 視窗 / `1,990,804 tokens`） | 1M context ＋ 32 GiB SSD KV 續接 | 路線 A 支援原生 Vision 與 strict schema |
 | **短題程式單流（`matched_short`）** | **`83.10 tok/s`**（峰值 **`84.87`**） | **`92.64 tok/s`**（A/B `93.00`） | S7 比同機原版 `e22-perf7`（`73.79`）快 **`+12.6%`** |
 | **改檔重構單流（`code_edit`，110 行）** | **`95.29 tok/s`** *(開啟可選 C5 GPU Suffix 可達 `118.01`)* | — *(短／長單流基準 87–93)* | S7 關閉 Block-2 換取長上下文零劣化 |
 | **結構化 JSON 單流（`structured`）** | **`109.04 tok/s`** *(C5 `121.58`)* | — *(無 strict schema)* | 內建 xgrammar strict JSON schema |
@@ -20,7 +21,14 @@
 | **20K 長上下文多輪 Agent（`thinking`＋`tools`）** | **5 輪 100% 精準、`0` 當機** | 已驗 300K | S7 修正上游 `e22` 18K+ UUID 損毀與 14K cache 當機 |
 | **3-stream 併發總吞吐** | **`147.19+ tok/s`** *(A0 實測；S7 另驗 C2 10K 2/2)* | `141.43 tok/s` | 路線 A 併發吞吐與長文表現占優 |
 | **Cold 64K Prefill（`cached=0`）** | **`16.98s`（`3,832 tok/s`）** | `27.18s`（`2,398 tok/s`） | 路線 A 等待首字少約 **10.2 秒（快 ~60%）** |
-| **短提示冷 TTFT（`cached=0`）** | **`141–199 ms`** | `307 ms` | 500K FP8 KV（1.99M tokens 容量）＋原生 Vision |
+| **短提示冷 TTFT（`cached=0`）** | **`141–199 ms`** | `307 ms` | 雙機維持預設動態 boost（`unlocked`） |
+
+### 兩條驗收路線定位
+
+- **路線 A（現行主力，推薦 Coding Agent／長上下文／併發／Vision）**：`sfxnz e22-perf7` vLLM（**EXL3 2.70 bpw + MXFP8**）＋ `drowzeys` **FP8 `wo_b`** 去限制嫁接 ＋ **S7 穩定高速配置**（Blackwell 一致性硬化版雙軌 200G RoCEv2 Direct All-Reduce，並停用上游 `e22-perf7` 引發 4K–20K+ 長上下文劣化與 prefix-cache 當機之實驗旗標；另保留可選 C5 GPU Suffix 改檔重構補丁）。
+- **路線 B（保留備援，偏極短題純單流／1M 視窗＋SSD 續接）**：TensorFold 原生 Zig 引擎（Mia EAQ v1.1 **EXL3 2.90 bpw**）＋ `drowzeys` Keys 去限制覆層 ＋ **雙 rail RoCE／`ENGRAM_LEAD=1`／`RDMA_CPUS=0`／48-row**。
+
+> **聲明**：本倉「去權重／去限制」均指對 attention output projection 套用去限制權重覆層（非 runtime GLP steering）；專案**不附**模型權重、Engram、覆層檔或容器映像，請自上游原作者取得。
 
 ---
 
