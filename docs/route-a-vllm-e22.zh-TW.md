@@ -15,11 +15,11 @@
 | **結構化 JSON 單流（`structured`）** | *(無 xgrammar strict schema)* | **`109.04 tok/s`（原生 xgrammar strict schema）** |
 | **20K 長上下文多輪 Agent（`thinking`＋`tools`）** | 已驗證 300K | **5 輪 20K UUID／工具呼叫 100% 精準、`0` 當機（SpecDecode 64.4%–85.7%）** |
 | **3-stream 併發總吞吐** | `141.43 tok/s` | **`147.19+ tok/s`**（`A0` 實測；S7 另通過 C2 10K 併發 `2/2 PASS`） |
-| **多模態／視窗／KV 容量** | 1M context、32 GiB SSD KV spill 重啟續接 | **500K max_model_len（`1,990,804 tokens` FP8 KV）**、原生 **Vision**、`deepseek-recipe` Gateway 8/8 parity |
+| **多模態／視窗／KV 容量** | 1M context、32 GiB SSD KV spill 重啟續接 | **1M max_model_len（`2,289,205 tokens` FP8 KV，2026-12-12 起；原 500K 時為 `1,990,804`）**、原生 **Vision**、`deepseek-recipe` Gateway 8/8 parity |
 | **授權** | Apache-2.0 / MIT | `vllm-exl3` 插件為 **`AGPL-3.0-only`** |
 
 - **主力給 Coding Agent（大量讀檔 16K–256K、多輪工具呼叫、併發、Vision、Strict Schema）**：推薦 **路線 A `S7` 正式版**。
-- **主力給極短提示純文字單流、或強依賴 1M context＋重啟 SSD KV 續接／避開 AGPL**：推薦 **路線 B（TensorFold 雙 rail）**。
+- **主力給極短提示純文字單流、或強依賴重啟 SSD KV 續接／避開 AGPL**：推薦 **路線 B（TensorFold 雙 rail）**。兩條路線現在都支援 1M context。
 
 ## 2. 去限制權重嫁接（免重轉）
 
@@ -71,3 +71,49 @@
   - C2 10K 長上下文雙併發壓測：`2/2 PASS`。
   - 單流 `bench_decode`（`code 65.66`／`prose 43.96`／`structured 109.04 tok/s`）、`matched_short`（`83.10 tok/s`）、`code_edit`（`95.29 tok/s`）。
 - **未驗**：尚未於 `S7` 重跑 64K/131K 冷啟動 prefill（超 1 MiB 走原 NCCL 路徑，與 `A0` 同底座）與 100K+ 超長多輪滿載長跑。
+
+## 6. 1M context 與同步 Engram（2026-12-12 起）
+
+### 6.1 1M 配置
+
+2026-12-12（台灣時間）把 S7 從 500K 改成 1M。權重、EXL3 2.70 bpw、FP8 `wo_b` 去限制覆層與 FP8 KV cache 都沒換，只改下列啟動參數：
+
+| 參數 | 原 S7（500K） | 現行 S7（1M） |
+| --- | --- | --- |
+| `--max-model-len` | `500000` | `1048576` |
+| `--speculative-config` | `{"method":"dspark","num_speculative_tokens":5,"draft_sample_method":"greedy"}` | `{"method":"dspark","num_speculative_tokens":3,"draft_sample_method":"greedy"}` |
+| `--compilation-config` 的 `cudagraph_capture_sizes` | 依 `k=5` 擷取 | `[1, 3, 4, 6, 8, 9, 12, 16]`（`1` 加上 n=1..4 的 `3n` 與 `4n`） |
+| Gateway `DSV41_GATEWAY_MAX_MODEL_LEN` | `500000` | `1048576` |
+| `--max-num-seqs` | `4` | `4`（不變） |
+
+引擎日誌顯示 FP8 KV 容量為 `2,289,205 tokens`，以單筆 1M 請求計算可容納 `2.18x`。1M 是輸入與輸出共用的視窗。
+
+### 6.2 長文快取續接的 CUDA 非法記憶體存取
+
+1M 上線前後，正式服務各發生一次引擎退出，Gateway 隨後回 502：
+
+- 500K／`k=5` 在 **27,172 tokens** 的請求中崩潰，1M／`k=3` 在 **110,046 tokens** 的請求中崩潰。
+- 兩次最後記錄的 prefill 都只有短尾段（164／222 rows），都帶 Engram `async_c0=1`，隨後在取樣階段回報 `cudaErrorIllegalAddress`。110K 那次另有 NVIDIA Xid 31（GPU MMU fault）。
+- 特徵符合「長前綴快取命中後只剩短尾段 prefill」。CUDA 錯誤可能延後回報，現有日誌還不能確定是哪個 kernel 越界。
+
+### 6.3 雙機隔離對照（2026-12-13）
+
+用合成提示重現相同的快取命中邊界，在隔離容器對照原版與同步 Engram：
+
+| 配置 | 27,172 tokens（命中 27,008） | 110,046 tokens（命中 109,824） | 27K 五輪工具 UUID | 雙併發工具 | Strict JSON |
+| --- | --- | --- | --- | --- | --- |
+| 原版 | UUID 正確，TTFT 0.35 s | UUID 正確，TTFT 0.43 s | 5/5 | 2/2 | 通過 |
+| `DSV41_ENGRAM_ASYNC_CHUNK0=0` | UUID 正確，TTFT 0.35 s | UUID 正確，TTFT 0.46 s | 5/5 | 2/2 | 通過 |
+
+兩組都通過，原版這次未重現崩潰。正式服務改用同步 Engram，目的是避開已觀察到的非同步路徑風險，不代表根因已修好。單次 TTFT 不足以推估長期速度差異。
+
+### 6.4 現行正式設定與回退
+
+- 在 [S7 建議環境變數](../patches/vllm-e22-c5/README.zh-TW.md)之外加上 `DSV41_ENGRAM_ASYNC_CHUNK0=0`。上游 `run.sh` 預設為 `1`，要明確覆寫。
+- 正式上線後驗收：`/health` 正常、`/v1/models` 回報 `1,048,576`；27,172／110,046 tokens 兩題 UUID 正確，首字約 0.30／0.47 秒；維護與驗收期間雙機沒有新增 NVIDIA Xid。
+- 回退：停掉雙機同步 Engram 容器，成對啟動保留的 1M 原版容器；要回 500K，則成對啟動保留的 500K S7 容器。兩個 rank 一定要成對啟停。
+
+### 6.5 未驗範圍
+
+- 1M／`k=3` 還沒重跑第 4 節的全套單流與併發測速，上表速度仍是 500K／`k=5` 的結果。
+- 還沒跑滿 1M 的長文與滿載長跑。觸發非法記憶體存取的 GPU kernel 尚未定位。

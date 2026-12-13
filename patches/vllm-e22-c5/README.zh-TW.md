@@ -33,12 +33,15 @@
    DSV41_SWA_META_FUSED=0 \
    DSV41_SWA_META_BATCHED=0 \
    DSV41_MHC_DET_OVERLAP=0 \
-   PREFIX_CACHE_RETENTION_INTERVAL=0
+   PREFIX_CACHE_RETENTION_INTERVAL=0 \
+   DSV41_ENGRAM_ASYNC_CHUNK0=0
    ```
+   2026-12-12 起正式服務用 1M context：`--max-model-len 1048576`、DSpark `num_speculative_tokens=3`，Gateway `DSV41_GATEWAY_MAX_MODEL_LEN=1048576`。完整參數見[路線 A 第 6 節](../../docs/route-a-vllm-e22.zh-TW.md#6-1m-context-與同步-engram2026-12-12-起)。
    > **為何 S7 必須關閉上述上游 `e22-perf7` 預設旗標？**
    > - `DSV41_DSPARK_BLOCK2=1` ＋ `DSV41_DSPARK_ADAPTIVE=1`：在 4K–18K+ 長上下文搭配 `thinking`／`tools` 時會使草稿接受率跌至 `17.7%` 並造成 UUID／工具參數隨機損毀；關閉後 4K–20K 實測 100% 精準且 `matched_short` 達 `83.10 tok/s`。
    > - `DSV41_MHC_DET_OVERLAP=1` ＋ `KV_PACKED_GROUPS`/`SWA_META`/`PREFIX_CACHE_RETENTION_INTERVAL=4096`：在 `>=14K` prefix cache 命中時會觸發非同步 `cudaErrorIllegalAddress`（HTTP 500 引擎當機）；全關後 `0/11` 當機且保留完整 `1,990,804 tokens` FP8 KV 快取。
    > - 注意：上游 `run.sh` 對空字串會回退成 `PREFIX_CACHE_RETENTION_INTERVAL=4096`，必須明確設為 `0`。
+   > - `DSV41_ENGRAM_ASYNC_CHUNK0=0`（2026-12-13 起）：長前綴快取命中後只剩短尾段 prefill 時，曾兩次發生 CUDA 非法記憶體存取，事故前都走 Engram chunk 0 非同步讀取。改同步讀取是緩解，根因 kernel 尚未定位。上游 `run.sh` 預設為 `1`，要明確設為 `0`。
 
 ## 授權說明
 
