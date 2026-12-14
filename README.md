@@ -1,12 +1,14 @@
 # DeepSeek V4.1 Flash 去限制配方：雙 DGX Spark／GX10
 
-> **現行主力精度**：**EXL3 2.70 bpw**（mixed-K EXL3 + MXFP8）＋ 原廠 **FP8** `attn.wo_b`（layers 10–35 去限制嫁接）＋ **FP8 KV Cache**（**1M 視窗**／`2,289,205 tokens` 容量）
+> **現行主力精度**：**EXL3 2.70 bpw**（mixed-K EXL3 + MXFP8）＋ 原廠 **FP8** `attn.wo_b`（layers 10–35 去限制嫁接）＋ **FP8 KV Cache**（**1M 視窗**／KV cache 6 GiB＝`1,716,913 tokens` 容量）
 >
 > **現行主力實測速度**（2× DGX Spark／GB10，`cached=0`；2026-12-07 S7 500K／DSpark `k=5` 實測，1M／`k=3` 尚未重跑全套測速）：短題單流 **`83.10 tok/s`**（峰值 `84.87`）｜ 改檔重構 **`95.29 tok/s`**（可選 C5 **`118.01`**）｜ 結構化 JSON **`109.04 tok/s`** ｜ 3-stream 併發 **`147.19+ tok/s`** ｜ Cold 64K Prefill **`16.98s`（`3,832 tok/s`）**
 
 兩台 NVIDIA DGX Spark／GB10（各 128 GB 統一記憶體、雙軌 200GbE RoCEv2 直連）上部署 **DeepSeek V4.1 Flash 1017 去限制（Abliterated）權重覆層** 的實戰配方與自研加速補丁。
 
 **2026-12-13 更新**：路線 A S7 正式改為 **1M context**（`max_model_len 1,048,576`、DSpark `k=3`），並把 Engram chunk 0 改為同步讀取（`DSV41_ENGRAM_ASYNC_CHUNK0=0`），用來降低長文快取續接時的 CUDA 非法記憶體存取風險。權重、精度與去限制覆層不變。細節見[路線 A 第 6 節](docs/route-a-vllm-e22.zh-TW.md#6-1m-context-與同步-engram2026-12-12-起)。
+
+**2026-12-14 更新**：Worker 曾因統一記憶體耗盡整台凍住。KV cache 從 8 GiB 降到 **6 GiB**（仍容納 1M 的 1.64 倍），關閉 vLLM 圖片前處理快取（`--mm-processor-cache-gb 0`，修正多圖請求 HTTP 500），兩台主機加上硬體看門狗、關 swap 與 1 GiB 記憶體保留。另附兩台記憶體帳、GPU 韌體開不了機時的冷開機做法。細節見[路線 A 第 7 節](docs/route-a-vllm-e22.zh-TW.md#7-記憶體穩定性與圖片2026-12-14-起)。
 
 ---
 
@@ -16,7 +18,7 @@
 | --- | --- | --- | --- |
 | **權重量化精度** | **`EXL3 2.70 bpw`**（`2.7bpw-mcg-hq` + MXFP8） | **`EXL3 2.90 bpw`**（Mia EAQ v1.1） | 路線 A routed experts 採 2.70 bpw |
 | **去限制與敏感層精度** | **原廠 `FP8` `attn.wo_b`**（layers 10–35 嫁接去限制） | `drowzeys` Keys 去限制覆層 | 非 runtime GLP steering，免重轉模型 |
-| **KV Cache／視窗** | **`FP8 KV Cache`**（**`1M` 視窗** / `2,289,205 tokens`，2026-12-12 起） | 1M context ＋ 32 GiB SSD KV 續接 | 路線 A 支援原生 Vision 與 strict schema；下列速度為 12-07 500K 實測 |
+| **KV Cache／視窗** | **`FP8 KV Cache`**（**`1M` 視窗** / 6 GiB＝`1,716,913 tokens`，2026-12-14 起） | 1M context ＋ 32 GiB SSD KV 續接 | 路線 A 支援原生 Vision 與 strict schema；下列速度為 12-07 500K 實測 |
 | **短題程式單流（`matched_short`）** | **`83.10 tok/s`**（峰值 **`84.87`**） | **`92.64 tok/s`**（A/B `93.00`） | S7 比同機原版 `e22-perf7`（`73.79`）快 **`+12.6%`** |
 | **改檔重構單流（`code_edit`，110 行）** | **`95.29 tok/s`** *(開啟可選 C5 GPU Suffix 可達 `118.01`)* | — *(短／長單流基準 87–93)* | S7 關閉 Block-2 換取長上下文零劣化 |
 | **結構化 JSON 單流（`structured`）** | **`109.04 tok/s`** *(C5 `121.58`)* | — *(無 strict schema)* | 內建 xgrammar strict JSON schema |
@@ -71,7 +73,7 @@
 
 | 文件 | 內容 |
 | --- | --- |
-| [路線 A：vLLM `e22-perf7`＋S7 穩定高速配置](docs/route-a-vllm-e22.zh-TW.md) | 路線 A vs B 選型、去限制嫁接、硬化雙軌 RoCE Direct AR、長上下文缺陷修正、`A0`/`C5`/`S7` 實測對照、1M 與同步 Engram |
+| [路線 A：vLLM `e22-perf7`＋S7 穩定高速配置](docs/route-a-vllm-e22.zh-TW.md) | 路線 A vs B 選型、去限制嫁接、硬化雙軌 RoCE Direct AR、長上下文缺陷修正、`A0`/`C5`/`S7` 實測對照、1M 與同步 Engram、記憶體帳與主機防呆 |
 | [vLLM 雙軌 RoCE／S7 補丁與編譯說明](patches/vllm-e22-c5/README.zh-TW.md) | 硬化版 `roce_direct_ar.{cu,py}`、S7 建議環境變數、可選 `gpu_suffix_ext.py` 與 `dspark_adaptive_b2cap.patch` |
 | [路線 B：安裝與重現](docs/setup.zh-TW.md) | TensorFold 固定來源、去限制 graft、引擎建置、雙 rail 容器與常駐監督 |
 | [路線 B：經驗與調校](docs/experience.zh-TW.md) | 48-row、KV／SSD、編譯 OOM、MTP dtype、更新與回退 |

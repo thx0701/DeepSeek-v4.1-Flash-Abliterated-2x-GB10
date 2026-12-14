@@ -15,7 +15,7 @@
 | **結構化 JSON 單流（`structured`）** | *(無 xgrammar strict schema)* | **`109.04 tok/s`（原生 xgrammar strict schema）** |
 | **20K 長上下文多輪 Agent（`thinking`＋`tools`）** | 已驗證 300K | **5 輪 20K UUID／工具呼叫 100% 精準、`0` 當機（SpecDecode 64.4%–85.7%）** |
 | **3-stream 併發總吞吐** | `141.43 tok/s` | **`147.19+ tok/s`**（`A0` 實測；S7 另通過 C2 10K 併發 `2/2 PASS`） |
-| **多模態／視窗／KV 容量** | 1M context、32 GiB SSD KV spill 重啟續接 | **1M max_model_len（`2,289,205 tokens` FP8 KV，2026-12-12 起；原 500K 時為 `1,990,804`）**、原生 **Vision**、`deepseek-recipe` Gateway 8/8 parity |
+| **多模態／視窗／KV 容量** | 1M context、32 GiB SSD KV spill 重啟續接 | **1M max_model_len（KV cache 6 GiB＝`1,716,913 tokens` FP8 KV，2026-12-14 起；8 GiB 時為 `2,289,205`，原 500K 時為 `1,990,804`）**、原生 **Vision**、`deepseek-recipe` Gateway 8/8 parity |
 | **授權** | Apache-2.0 / MIT | `vllm-exl3` 插件為 **`AGPL-3.0-only`** |
 
 - **主力給 Coding Agent（大量讀檔 16K–256K、多輪工具呼叫、併發、Vision、Strict Schema）**：推薦 **路線 A `S7` 正式版**。
@@ -86,7 +86,7 @@
 | Gateway `DSV41_GATEWAY_MAX_MODEL_LEN` | `500000` | `1048576` |
 | `--max-num-seqs` | `4` | `4`（不變） |
 
-引擎日誌顯示 FP8 KV 容量為 `2,289,205 tokens`，以單筆 1M 請求計算可容納 `2.18x`。1M 是輸入與輸出共用的視窗。
+當時 KV cache 為 8 GiB，引擎日誌顯示 FP8 KV 容量 `2,289,205 tokens`（單筆 1M 的 `2.18x`）。2026-12-14 起降為 6 GiB，見第 7 節。1M 是輸入與輸出共用的視窗。
 
 ### 6.2 長文快取續接的 CUDA 非法記憶體存取
 
@@ -117,3 +117,74 @@
 
 - 1M／`k=3` 還沒重跑第 4 節的全套單流與併發測速，上表速度仍是 500K／`k=5` 的結果。
 - 還沒跑滿 1M 的長文與滿載長跑。觸發非法記憶體存取的 GPU kernel 尚未定位。
+
+## 7. 記憶體、穩定性與圖片（2026-12-14 起）
+
+### 7.1 參數變更
+
+| 參數 | 2026-12-13 | 現行（2026-12-14） |
+| --- | --- | --- |
+| `--kv-cache-memory` | `8589934592`（8 GiB） | `6442450944`（6 GiB），FP8 KV `1,716,913 tokens`＝單筆 1M 的 `1.64x` |
+| `--mm-processor-cache-gb` | `0.25` | `0` |
+
+其餘參數、權重與環境變數都與第 6 節相同。兩個 rank 一樣要成對啟停。
+
+### 7.2 為何要降 KV cache：記憶體帳
+
+GB10 的 128 GiB 是 CPU 與 GPU 共用的統一記憶體。開機時韌體保留約 6 GiB，系統可用 121.7 GiB。KV 6 GiB、閒置時：
+
+| 項目 | Head（rank 0） | Worker（rank 1） |
+| --- | ---: | ---: |
+| 模型權重（EXL3 2.7bpw，總計 189 GiB，兩台各一半） | 96.35 GiB | 96.35 GiB |
+| KV cache | 6.0 GiB | 6.0 GiB |
+| CUDA graph 與其他 GPU 配置 | 約 1.6 GiB | 約 1.6 GiB |
+| 引擎 CPU 端行程 | 約 7 GiB | 約 4.3 GiB |
+| 核心 slab、shmem、page table | 約 3 GiB | 約 3 GiB |
+| `vm.min_free_kbytes` 保留 | 1 GiB | 1 GiB |
+| 閒置可用（`MemAvailable`） | 3.3–3.8 GiB | 4.7–5.0 GiB |
+
+- Head 比 Worker 少約 1.4 GiB：rank 0 另跑 API server、排程、tokenizer 與 Gateway；看圖用的 Vision＋Aligner（約 0.9 GiB）也只在 rank 0 按需載入。
+- Engram 兩個約 94 GiB 的檔在 NVMe 隨讀，不常駐記憶體。
+- 110K tokens 冷 prefill 會再暫用約 2 GiB。KV 8 GiB 時 Head 閒置只剩約 1.9 GiB、Worker 約 3.1 GiB，長文一來就見底：驅動回報 `NV_ERR_NO_MEMORY`，系統開始用 swap，最後 Worker 整台凍住。KV 6 GiB 時 110K 冷 prefill 期間最低仍有 Head 1.39 GiB、Worker 2.69 GiB。
+
+### 7.3 主機防呆（兩台都要）
+
+- **硬體看門狗**：GB10 有 SBSA Generic Watchdog。在 `/etc/systemd/system.conf.d/` 放一個設定檔寫 `[Manager]`、`RuntimeWatchdogSec=60s`、`RebootWatchdogSec=10min`，執行 `systemctl daemon-reexec`，確認 `/sys/class/watchdog/watchdog0/state` 為 `active`。系統卡住 60 秒會自動重開。
+- **panic 後自動重開**：`kernel.panic = 10`（預設 `0`，當機會一直停著）。
+- **關 swap**：註解 `/etc/fstab` 的 swap 並 `swapoff -a`。統一記憶體不足時由 OOM 砍行程，不會拖成整台凍住。
+- **保留 1 GiB 給核心與驅動**：`vm.min_free_kbytes = 1048576`。若其他配方的 sysctl 檔（例如 `99-*.conf`）也設了這個值，你的檔名要排在最後，否則開機會被蓋回。
+- **自動成對拉起**：引擎容器不會自己重啟，建議在第三台機器跑定時檢查：API `/health` 連續兩次失敗、兩台 GPU 都在、雙軌 RoCE 都 `ACTIVE`、兩台都沒有任何引擎容器或 GPU 行程時，才成對啟動兩個 rank；GPU 不見或一小時內重啟超過 3 次就只通知、不動作。實測從兩台引擎停止到恢復約 90 秒。
+
+### 7.4 GPU 韌體開不了機：要拔電冷開機
+
+整台凍住後強制斷電，再暖開機時兩台都出現：
+
+- `nvidia-smi` 回 `No devices found`
+- `dmesg` 有 `SEC2 secure boot partition timed out`、`GSP Timeout`（Xid 169／119）、`RmInitAdapter failed! (0x62:0x65:2028)`
+
+暖開機、重載驅動與看門狗都救不了。關機後**把變壓器從插座拔掉 60 秒以上**再開機，兩台都恢復。NVIDIA 論壇同錯誤有案例冷開機無效、最後送修（RMA），所以冷開機兩次仍不行就先收 `nvidia-bug-report.sh` 再聯絡 NVIDIA。
+
+### 7.5 多圖請求 HTTP 500（`Expected a cached item for mm_hash`）
+
+- **現象**：用 coding agent 長對話、上下文累積大量截圖時，一次請求帶約 50 張圖，引擎回 HTTP 500 `Expected a cached item for mm_hash=…`，重試也一樣。
+- **原因**：vLLM 圖片前處理快取只有 0.25 GiB。同一個請求裡，舊圖先被判定為「已快取」，處理新圖時又被 LRU 擠掉，回頭查不到就 assert。
+- **重現**：一次送 40 張相同的圖、再送「這 40 張＋40 張新圖」，第二次穩定 HTTP 500。
+- **修正**：`--mm-processor-cache-gb 0`。代價是每次請求都重新前處理所有圖片，Head 記憶體會隨圖片數下降：40 張新圖＋40 張舊圖實測最低剩 151 MiB。
+- **呼叫端建議**：限制每次請求的圖片數。DeepSeek Harness（DSH）的 OpenAI 相容 provider 可設 `maxRequestImages: 30`（預設 50），超過時 DSH 自動把最舊的截圖換成文字。
+
+### 7.6 驗收（2026-12-14）
+
+| 測試 | 結果 |
+| --- | --- |
+| `/v1/models` | `1,048,576` |
+| 110K 長文（冷 prefill 109,946 tokens；續接 110,046 tokens，命中 109,824） | UUID 都正確，首字 21.8 s／0.74 s |
+| 40 張圖／40＋40 張圖／同 80 張再送 | 都是 HTTP 200，23.9 s／24.4 s／3.0 s（修正前 40＋40 張 HTTP 500） |
+| 短題、看圖短題 | HTTP 200 |
+| `NV_ERR_NO_MEMORY`、Xid | 兩台都 0 次 |
+| 自動成對拉起 | 模擬兩台引擎停止，第二次檢查成對重啟，約 90 秒恢復 |
+
+### 7.7 未驗範圍
+
+- 還沒跑滿 1M 的長文。500K 以上長文時 Head 記憶體仍可能吃緊，若常跑超長文可再降到 5 GiB（約 1.43M tokens）。
+- 一次送幾十張新圖的呼叫端仍可能讓 Head 記憶體不足；swap 關閉後最壞情況是引擎被 OOM 砍掉，再由自動拉起恢復。
+- 1M／`k=3`／KV 6 GiB 還沒重跑第 4 節的全套測速。

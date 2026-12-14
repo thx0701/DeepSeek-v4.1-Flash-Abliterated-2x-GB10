@@ -36,7 +36,7 @@
    PREFIX_CACHE_RETENTION_INTERVAL=0 \
    DSV41_ENGRAM_ASYNC_CHUNK0=0
    ```
-   2026-12-12 起正式服務用 1M context：`--max-model-len 1048576`、DSpark `num_speculative_tokens=3`，Gateway `DSV41_GATEWAY_MAX_MODEL_LEN=1048576`。完整參數見[路線 A 第 6 節](../../docs/route-a-vllm-e22.zh-TW.md#6-1m-context-與同步-engram2026-12-12-起)。
+   2026-12-12 起正式服務用 1M context：`--max-model-len 1048576`、DSpark `num_speculative_tokens=3`，Gateway `DSV41_GATEWAY_MAX_MODEL_LEN=1048576`。2026-12-14 起另設 `--kv-cache-memory 6442450944`（6 GiB）與 `--mm-processor-cache-gb 0`，原因見[路線 A 第 7 節](../../docs/route-a-vllm-e22.zh-TW.md#7-記憶體穩定性與圖片2026-12-14-起)。完整參數見[路線 A 第 6 節](../../docs/route-a-vllm-e22.zh-TW.md#6-1m-context-與同步-engram2026-12-12-起)。
    > **為何 S7 必須關閉上述上游 `e22-perf7` 預設旗標？**
    > - `DSV41_DSPARK_BLOCK2=1` ＋ `DSV41_DSPARK_ADAPTIVE=1`：在 4K–18K+ 長上下文搭配 `thinking`／`tools` 時會使草稿接受率跌至 `17.7%` 並造成 UUID／工具參數隨機損毀；關閉後 4K–20K 實測 100% 精準且 `matched_short` 達 `83.10 tok/s`。
    > - `DSV41_MHC_DET_OVERLAP=1` ＋ `KV_PACKED_GROUPS`/`SWA_META`/`PREFIX_CACHE_RETENTION_INTERVAL=4096`：在 `>=14K` prefix cache 命中時會觸發非同步 `cudaErrorIllegalAddress`（HTTP 500 引擎當機）；全關後 `0/11` 當機且保留完整 `1,990,804 tokens` FP8 KV 快取。
