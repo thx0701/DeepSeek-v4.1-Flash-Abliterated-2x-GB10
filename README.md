@@ -1,34 +1,37 @@
-# DeepSeek V4.1 Flash 去限制配方：雙 DGX Spark／GX10
+# DeepSeek-V4.1-Flash-1214 去限制配方：雙 DGX Spark／GX10
 
-> **2026-12-20 現行主力配方**：**TensorFold Wave 14.2（PR #116）＋ OSSLab `0150` cuBLASLt ＋ Mia `0151–0155` 補丁** ＋ **`DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.5bpw`**（**1M 視窗**、`--max-tokens 262144`、`SLOTS=8`、`POOL_TOKENS=1.8M`、`SESSION_RAM_MIB=2048`、`io_uring on`、FP8 Prefill、原生 Vision 含截斷 JPEG 恢復；壓測後雙機 `MemAvailable` **`11.4 / 12.9 GiB`**）
->
-> **現行主力實測速度**（2× DGX Spark／GB10，`cached=0`，2026-12-20 調優後 E4）：Matched Short **`110.70 tok/s`**（歷史新高）｜ Matched Context TTFT **`0.641s`** ｜ 繁中 Prose **`56.34 tok/s`** ｜ 4 併發總吞吐 **`192.64 tok/s`**（max SSE gap `262.3ms`）｜ Cold 40.7K／105.5K Prefill **`5,530 / 5,855 tok/s`**（+25%～+29%，105.5K 僅 `18.02s`）｜ 3×85K 熱快取切換 TTFT **`0.316s`**（1.9× 快）｜ `tool_choice="none"` 快取命中 **`98.9%`** ｜ 核心 `5/5`＋擴大 `12/12` 客觀準確性全過。
+> **模型版本已升級至 `1214`（已取代舊版 `1017`）**：`Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.5bpw` ｜ **引擎**：TensorFold Wave 14.2（PR #116）＋ `0150` cuBLASLt ＋ Mia `0151–0155` 補丁 ｜ **1M 視窗**、`--max-tokens 262144`、`SLOTS=8`、`POOL_TOKENS=1.8M`、`SESSION_RAM_MIB=2048`、`io_uring on`、FP8 Prefill、原生 Vision（含截斷 JPEG 恢復）
 
-兩台 NVIDIA DGX Spark／GB10（各 128 GB 統一記憶體、雙軌 200GbE RoCEv2 直連）上部署 **DeepSeek V4.1 Flash 去限制（DERISKED / Abliterated）** 的實戰配方、自研加速補丁與跨平台實測數據。
+## ⚡ 實測速度總覽（最前面先看速度｜現行 `1214` 調優版 E4）
 
-**2026-12-20 更新（Wave 14.2＋`0150` cuBLASLt＋`0151–0155` 調優版＋1214 2.5bpw DERISKED）**：以 [`jayleaton/deepseek-v41-tensorfold-spark`](https://github.com/jayleaton/deepseek-v41-tensorfold-spark)（Wave 14.2 / `cf71d81`）為基底，疊加 [patches/wave14-2-derisked-cublaslt](patches/wave14-2-derisked-cublaslt/README.zh-TW.md)（`0148`/`0149` float-linear、`0150` cuBLASLt BF16 Tensor Core GEMM、`0151` RoCE TD＋924B inline、`0152` decode L2PF `skip_ix`、`0153` Engram `io_uring` `flushRing`、`0154` `tool_choice="none"` 快取保留、`0155` 併發 decode 優先 flush，以及 Vision 截斷 JPEG 隔離恢復），搭配 `Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.5bpw` 並開啟 `io_uring`、`POOL_TOKENS=1.8M`、`SESSION_RAM_MIB=2048`、`PF_DENSE_FP8=1`、`MHC_PF_FP8_COMM=1`。完整 A/B 實驗與 Mac Studio 對比詳見[現行主力配方與調優報告](docs/wave14-2-derisked-25bpw.zh-TW.md)。
+| 測項（`temperature=0`、`cached=0`） | **現行主力 `1214` E4**（Wave 14.2＋`0150–0155`＋FP8 Prefill） | `1214` B0（Wave 14.2＋`0150` 基準） | Mac Studio M3 Ultra 512G（`1214` `oQ4e`） | 歷史 `1017` vLLM S7（2.7bpw） | 歷史 `1017` Mia 雙 rail（2.9bpw） |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **Matched Short（103→256 tok）** | **`110.70 tok/s`**（TTFT `0.353s`） | `108.74 tok/s` | `58.63 tok/s`（TTFT `0.875s`） | `83.10 tok/s` | `92.64 tok/s` |
+| **Matched Context（1,735→128 tok）** | **`106.53 tok/s`**（TTFT **`0.641s`**） | `112.77 tok/s`（TTFT `0.717s`） | `70.73 tok/s`（TTFT `3.628s`） | — | `87.03 tok/s`（TTFT `1.052s`） |
+| **繁中技術論述 Prose（→256 tok）** | **`56.34 tok/s`** | `55.79 tok/s` | `43.63 tok/s` | `43.96 tok/s` *(英文)* | — |
+| **多併發總吞吐（程式碼）** | **4 併發 `192.64 tok/s`**（max gap `262.3ms`） | 4 併發 `194.55 tok/s` | 2 併發 `69.48 tok/s` | 3 併發 `147.19+ tok/s` | 3 併發 `141.43 tok/s` |
+| **Cold 40.7K Prefill（`cached=0`）** | **`5,530.2 tok/s`**（`7.36s`，**+25.2%**） | `4,417.3 tok/s`（`9.21s`） | `1,023.6 tok/s` *(26.6K `25.69s`)* | — | — |
+| **Cold 105.5K Prefill（`cached=0`）** | **`5,854.5 tok/s`**（`18.02s`，**+29.3%**） | `4,527.3 tok/s`（`23.30s`） | `1,064.6 tok/s` *(67.3K `63.22s`)* | `3,832 tok/s` *(64K)* | `2,398 tok/s` *(64K)* |
+| **3×85K 多對話熱快取切換 TTFT** | **`0.316s`**（**快 1.9×**） | `0.601s` | — | — | — |
+| **`tool_choice="none"` 快取命中** | **`98.9%`**（`2,592/2,622`，TTFT `0.294s`） | `0%`（TTFT `0.656s`） | — | — | — |
+| **壓測後剩餘記憶體（`MemAvailable`）** | **Head `11.4` / Worker `12.9 GiB`** | `7.5 / 9.7 GiB` | 512G UMA（常駐 ~288 GB） | `3.1–3.4 / 5.4–5.7 GiB` *(閒置)* | ~6.6 / ~6.8 GiB *(閒置)* |
+| **準確性驗證** | **核心 `5/5`＋擴大 `12/12` 全過**（截斷 JPEG PASS） | 26 題有效 `23/24`（95.8%） | 26 題有效 `24/24`（100%） | — | — |
 
-**2026-12-13 / 12-14 歷史更新（前代 1017 vLLM 路線 A）**：路線 A S7 曾改為 1M context、同步 Engram、6 GiB KV 與關閉圖片前處理快取，並建立雙機硬體看門狗／關 swap／1 GiB `min_free_kbytes` 防呆與 GPU 韌體冷開機流程；這些主機防呆於現行 Wave 14.2 仍沿用，詳見[路線 A 文件](docs/route-a-vllm-e22.zh-TW.md)。
-
----
-
-## ⚡ 2026-12-20 現行主力實測總覽（Wave 14.2＋`0150`＋2.5bpw vs 歷代與 Mac Studio）
-
-| 測項（`temperature=0`、`cached=0`） | **現行主力：Wave 14.2＋`0150`（1214 2.5bpw DERISKED）** | Mac Studio M3 Ultra 512G（`oMLX + oQ4e`） | 前代路線 A：vLLM S7（1017 2.7bpw） | 前代路線 B：Mia 雙 rail（1017 2.9bpw） |
-| --- | ---: | ---: | ---: | ---: |
-| **Matched Short（103→256 tok）** | **`109.64 tok/s`**（TTFT `0.342s`） | `58.63 tok/s`（TTFT `0.875s`） | `83.10 tok/s`（TTFT `0.14–0.20s`） | `92.64 tok/s`（TTFT `0.307s`） |
-| **Matched Context（1,735→128 tok）** | **`112.87 tok/s`**（TTFT `0.708s`） | `70.73 tok/s`（TTFT `3.628s`） | — | `87.03 tok/s`（TTFT `1.052s`） |
-| **繁中技術論述 Prose（→256 tok）** | **`59.56 tok/s`** | `43.63 tok/s` | `43.96 tok/s` *(英文 prose)* | — |
-| **多併發總吞吐** | **2-stream `140.11 tok/s`**（單路 `76.98`，`SLOTS=8`） | 2-stream `69.48 tok/s`（單路 `42.55`） | 3-stream `147.19+ tok/s` | 3-stream `141.43 tok/s` |
-| **Cold 64K–68K Prefill（`cached=0`）** | **`4,690.9 tok/s`**（68.1K 僅 `14.52s`） | `1,064.6 tok/s`（67.3K 需 `63.22s`） | `3,832 tok/s`（64K `16.98s`） | `2,398 tok/s`（64K `27.18s`） |
-| **閒置記憶體餘裕（`MemAvailable`）** | **Head `17.2` / Worker `17.9 GiB`** | 512 GiB UMA（常駐 ~288 GB） | Head `3.1–3.4` / Worker `5.4–5.7 GiB` | Head ~6.6 / Worker ~6.8 GiB |
-| **26 題自動驗證準確性（有效 24 題）** | **`23 / 24`（95.8%）**（數學 8/8、長文 3/3、Tool/JSON/繁中/視覺全滿分） | **`24 / 24`（100%）** | — | — |
+> *上表註記：`1214` E4 為 2026-12-20 最新正式上線數據；`1214` B0 另測有 `2 併發 140.11 tok/s`、`26.6K/68.1K Prefill 4,554/4,691 tok/s` 與 `1214` Mac Studio 同題對比（快 **1.37×–4.45×**）。*
 
 ---
 
-## 歷史 1017 兩條路線總覽（2026-12-07，2× DGX Spark，`cached=0`）
+兩台 NVIDIA DGX Spark／GB10（各 128 GB 統一記憶體、雙軌 200GbE RoCEv2 直連）上部署 **DeepSeek-V4.1-Flash-1214 去限制（DERISKED / Abliterated）** 的實戰配方、自研加速補丁與跨平台實測數據。
 
-| 項目 | 路線 A：**`vLLM e22-perf7` ＋ S7 正式穩定版（現行主力）** | 路線 B：**TensorFold 雙 rail 調校（保留備援）** | 說明 |
+**2026-12-20 更新（現行 `1214` 版：Wave 14.2＋`0150` cuBLASLt＋`0151–0155` 調優版＋`1214` 2.5bpw DERISKED）**：本倉已全面從舊版 `1017` 切換至 **`1214` 版本**，以 [`jayleaton/deepseek-v41-tensorfold-spark`](https://github.com/jayleaton/deepseek-v41-tensorfold-spark)（Wave 14.2 / `cf71d81`）為基底，疊加 [patches/wave14-2-derisked-cublaslt](patches/wave14-2-derisked-cublaslt/README.zh-TW.md)（`0148`/`0149` float-linear、`0150` cuBLASLt BF16 Tensor Core GEMM、`0151` RoCE TD＋924B inline、`0152` decode L2PF `skip_ix`、`0153` Engram `io_uring` `flushRing`、`0154` `tool_choice="none"` 快取保留、`0155` 併發 decode 優先 flush，以及 Vision 截斷 JPEG 隔離恢復），載入 `Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.5bpw` 並開啟 `io_uring`、`POOL_TOKENS=1.8M`、`SESSION_RAM_MIB=2048`、`PF_DENSE_FP8=1`、`MHC_PF_FP8_COMM=1`。完整 A/B 實驗與 Mac Studio 對比詳見[現行 `1214` 配方與調優報告](docs/wave14-2-derisked-25bpw.zh-TW.md)。
+
+**2026-12-13 / 12-14 歷史更新（已取代之舊版 `1017` vLLM 路線 A）**：舊版 `1017` 路線 A S7 曾改為 1M context、同步 Engram、6 GiB KV 與關閉圖片前處理快取，並建立雙機硬體看門狗／關 swap／1 GiB `min_free_kbytes` 防呆與 GPU 韌體冷開機流程；這些主機防呆於現行 `1214` Wave 14.2 仍沿用，詳見[歷史 `1017` 路線 A 文件](docs/route-a-vllm-e22.zh-TW.md)。
+
+---
+
+## 歷史存檔：`1017` 舊版兩條路線總覽（已由 `1214` 取代，2026-12-07 實測）
+
+| 項目 | 舊版 `1017` 路線 A：**`vLLM e22-perf7` ＋ S7（歷史存檔）** | 舊版 `1017` 路線 B：**TensorFold 雙 rail 調校（歷史回退）** | 說明 |
 | --- | --- | --- | --- |
 | **權重量化精度** | **`EXL3 2.70 bpw`**（`2.7bpw-mcg-hq` + MXFP8） | **`EXL3 2.90 bpw`**（Mia EAQ v1.1） | 路線 A routed experts 採 2.70 bpw |
 | **去限制與敏感層精度** | **原廠 `FP8` `attn.wo_b`**（layers 10–35 嫁接去限制） | `drowzeys` Keys 去限制覆層 | 非 runtime GLP steering，免重轉模型 |
@@ -42,10 +45,10 @@
 | **Cold 64K Prefill（`cached=0`）** | **`16.98s`（`3,832 tok/s`）** | `27.18s`（`2,398 tok/s`） | 路線 A 等待首字少約 **10.2 秒（快 ~60%）** |
 | **短提示冷 TTFT（`cached=0`）** | **`141–199 ms`** | `307 ms` | 雙機維持預設動態 boost（`unlocked`） |
 
-### 兩條驗收路線定位
+### 舊版 `1017` 兩條路線定位（歷史參考）
 
-- **路線 A（現行主力，推薦 Coding Agent／長上下文／併發／Vision）**：`sfxnz e22-perf7` vLLM（**EXL3 2.70 bpw + MXFP8**）＋ `drowzeys` **FP8 `wo_b`** 去限制嫁接 ＋ **S7 穩定高速配置**（Blackwell 一致性硬化版雙軌 200G RoCEv2 Direct All-Reduce，並停用上游 `e22-perf7` 引發 4K–20K+ 長上下文劣化與 prefix-cache 當機之實驗旗標；另保留可選 C5 GPU Suffix 改檔重構補丁）。
-- **路線 B（保留備援，偏極短題純單流／重啟 SSD KV 續接）**：TensorFold 原生 Zig 引擎（Mia EAQ v1.1 **EXL3 2.90 bpw**）＋ `drowzeys` Keys 去限制覆層 ＋ **雙 rail RoCE／`ENGRAM_LEAD=1`／`RDMA_CPUS=0`／48-row**。
+- **舊版 `1017` 路線 A（已取代）**：`sfxnz e22-perf7` vLLM（**EXL3 2.70 bpw + MXFP8**）＋ `drowzeys` **FP8 `wo_b`** 去限制嫁接 ＋ **S7 穩定高速配置**（Blackwell 一致性硬化版雙軌 200G RoCEv2 Direct All-Reduce；另保留可選 C5 GPU Suffix 改檔重構補丁）。
+- **舊版 `1017` 路線 B（歷史回退）**：TensorFold 原生 Zig 引擎（Mia EAQ v1.1 **EXL3 2.90 bpw**）＋ `drowzeys` Keys 去限制覆層 ＋ **雙 rail RoCE／`ENGRAM_LEAD=1`／`RDMA_CPUS=0`／48-row**。
 
 > **聲明**：本倉「去權重／去限制」均指對 attention output projection 套用去限制權重覆層（非 runtime GLP steering）；專案**不附**模型權重、Engram、覆層檔或容器映像，請自上游原作者取得。
 
@@ -57,7 +60,7 @@
 
 固定**同一對 2× DGX Spark 硬體、同一份 `2.7bpw-mcg-hq`＋去限制權重、同一個 `e22-perf7` 映像**（`cached=0`、3 輪中位），對比原版 `sfxnz e22-perf7` 與掛載本倉 [patches/vllm-e22-c5](patches/vllm-e22-c5/README.zh-TW.md) 後的 **S7（現行正式穩定版）** 與 **C5（極限改檔重構參考）**：
 
-| 測項（C1 單流） | 同機原版 `sfxnz e22-perf7`（`A0`） | **本倉 S7 正式穩定版（推薦）** | 本倉 C5 極限改檔參考 | 上游 `sfxnz` 公開參考 *(註 1)* |
+| 測項（C1 單流） | 同機原版 `sfxnz e22-perf7`（`A0`） | **舊版 `1017` S7（歷史存檔）** | 舊版 `1017` C5 改檔參考 | 上游 `sfxnz` 公開參考 *(註 1)* |
 | --- | ---: | ---: | ---: | ---: |
 | **`matched_short`（短題程式）** | `73.79 tok/s` | **`83.10 tok/s`**（峰值 `84.87`，**`+12.6%`**） | `78.68 tok/s`（峰值 `81.51`） | — |
 | **`code_edit`（110 行改檔重構）** | `93.46 tok/s` | **`95.29 tok/s`**（`+2.0%`） | **`118.01 tok/s`**（峰值 `118.76`，`+26.3%`） | — |
@@ -87,7 +90,7 @@
 
 | 文件 | 內容 |
 | --- | --- |
-| **[現行主力：Wave 14.2＋`0150` cuBLASLt＋1214 2.5bpw DERISKED](docs/wave14-2-derisked-25bpw.zh-TW.md)** | 2026-12-20 新主力配方參數、`0150` 補丁前後速度與 calibration 對照、2× DGX Spark vs Mac Studio M3 Ultra 512G（oQ4e）速度與 26 題準確性對比 |
+| **[現行主力 `1214`：Wave 14.2＋`0150–0155`＋2.5bpw DERISKED](docs/wave14-2-derisked-25bpw.zh-TW.md)** | 2026-12-20 現行 `1214` 配方參數、`0150` 補丁對照、`B0 → E4` A/B 調優與 Mac Studio（`1214` `oQ4e`）對比 |
 | **[Wave 14.2 `0148`–`0155` 補丁包、Vision 恢復與啟動腳本](patches/wave14-2-derisked-cublaslt/README.zh-TW.md)** | 適用 `jayleaton` Wave 14.2（`cf71d81`）的 `0148`–`0150` cuBLASLt BF16、`0151`–`0155` 移植補丁、Vision `jpeg_recovery.py` 與參數化 `start-pair.sh` |
 | [路線 A：vLLM `e22-perf7`＋S7 穩定高速配置](docs/route-a-vllm-e22.zh-TW.md) | 路線 A vs B 選型、去限制嫁接、硬化雙軌 RoCE Direct AR、長上下文缺陷修正、`A0`/`C5`/`S7` 實測對照、1M 與同步 Engram、記憶體帳與主機防呆 |
 | [vLLM 雙軌 RoCE／S7 補丁與編譯說明](patches/vllm-e22-c5/README.zh-TW.md) | 硬化版 `roce_direct_ar.{cu,py}`、S7 建議環境變數、可選 `gpu_suffix_ext.py` 與 `dspark_adaptive_b2cap.patch` |

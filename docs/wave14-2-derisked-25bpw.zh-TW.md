@@ -1,6 +1,10 @@
-# 2026-12-20 現行主力配方：Wave 14.2＋`0150` cuBLASLt＋DeepSeek-V4.1-Flash-1214 DERISKED（2.5bpw）
+# 2026-12-20 現行主力配方（`1214` 版本）：Wave 14.2＋`0150` cuBLASLt＋`0151–0155` 調優版
 
-本文件說明 2026-12-20 起於雙 DGX Spark／GB10（各 128 GiB UMA、雙軌 200GbE RoCEv2）正式上線的新主力配方：以 [`jayleaton/deepseek-v41-tensorfold-spark`](https://github.com/jayleaton/deepseek-v41-tensorfold-spark)（Wave 14.2 / PR #116）原生 TensorFold Zig 引擎，疊加 [patches/wave14-2-derisked-cublaslt](../patches/wave14-2-derisked-cublaslt/README.zh-TW.md) 三支補丁，載入去限制權重 [`Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.5bpw`](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.5bpw)（171.37 GiB）。
+> **模型版本已升級至 `1214`（取代舊版 `1017`）**：`Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.5bpw`
+>
+> **調優後 E4 最新速度**（2× DGX Spark，`temperature=0`、`cached=0`）：Matched Short **`110.70 tok/s`** ｜ Matched Context TTFT **`0.641s`** ｜ 繁中 Prose **`56.34 tok/s`** ｜ 4 併發 **`192.64 tok/s`**（max SSE gap `262.3ms`）｜ 40.7K / 105.5K 冷 Prefill **`5,530 / 5,855 tok/s`** ｜ 3×85K 熱快取切換 TTFT **`0.316s`** ｜ `tool_choice="none"` 快取 **`98.9%`** ｜ 核心 `5/5`＋擴大 `12/12` 全過。
+
+本文件說明 2026-12-20 起於雙 DGX Spark／GB10（各 128 GiB UMA、雙軌 200GbE RoCEv2）正式上線的新主力配方（**`1214` 版本，已取代前代 `1017`**）：以 [`jayleaton/deepseek-v41-tensorfold-spark`](https://github.com/jayleaton/deepseek-v41-tensorfold-spark)（Wave 14.2 / PR #116）原生 TensorFold Zig 引擎，疊加 [patches/wave14-2-derisked-cublaslt](../patches/wave14-2-derisked-cublaslt/README.zh-TW.md) 補丁包，載入去限制權重 [`Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.5bpw`](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.5bpw)（171.37 GiB）。
 
 ## 1. 為什麼切換至 Wave 14.2 ＋ `0150` ＋ 2.5bpw DERISKED
 
