@@ -1,0 +1,49 @@
+From 76f8a20a50d7c78a52e0b8081a4d4c1aa53aef6d Mon Sep 17 00:00:00 2001
+From: OSSLab <noreply@users.noreply.github.com>
+Subject: [PATCH] dsv41: flush pending Engram io_uring SQEs via flushRing in
+ drain and wait
+
+---
+ zig/src/families/deepseek_v41/engram_io.zig         | 5 ++++-
+ zig/src/families/deepseek_v41/engram_rows_linux.zig | 2 +-
+ 2 files changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/zig/src/families/deepseek_v41/engram_io.zig b/zig/src/families/deepseek_v41/engram_io.zig
+index ff4073343d..f1e96963e6 100644
+--- a/zig/src/families/deepseek_v41/engram_io.zig
++++ b/zig/src/families/deepseek_v41/engram_io.zig
+@@ -513,7 +513,7 @@ pub fn drain(r: *Rows, bi: u32) !void {
+     }
+     if (r.ring) |*g| {
+         // Include SQEs not accepted by a failed/partial submit in the completion barrier.
+-        while (g.sq_ready() > 0) _ = try g.submit();
++        while (g.sq_ready() > 0) try r.flushRing(g, false);
+     }
+     while (r.batches.items[bi].left > 0) try r.reap(@min(r.batches.items[bi].left, r.reapCap()));
+ }
+@@ -546,6 +546,9 @@ pub fn wait(r: *Rows, bi: u32) !void {
+         if (r.batches.items[bi].failed) return error.EngramReadFailed;
+         return;
+     }
++    if (r.ring) |*g| {
++        while (g.sq_ready() > 0) try r.flushRing(g, false);
++    }
+     while (r.batches.items[bi].left > 0) try r.reap(@min(r.batches.items[bi].left, r.reapCap()));
+     if (r.batches.items[bi].failed) return error.EngramReadFailed;
+ }
+diff --git a/zig/src/families/deepseek_v41/engram_rows_linux.zig b/zig/src/families/deepseek_v41/engram_rows_linux.zig
+index 7142b84332..5121907b3c 100644
+--- a/zig/src/families/deepseek_v41/engram_rows_linux.zig
++++ b/zig/src/families/deepseek_v41/engram_rows_linux.zig
+@@ -354,7 +354,7 @@ pub const Rows = struct {
+         }
+     }
+ 
+-    fn flushRing(r: *Rows, g: *linux.IoUring, reap_ready: bool) !void {
++    pub fn flushRing(r: *Rows, g: *linux.IoUring, reap_ready: bool) !void {
+         while (g.sq_ready() > 0) {
+             const submitted = g.submit() catch |err| switch (err) {
+                 error.SignalInterrupt => continue,
+-- 
+2.43.0
+

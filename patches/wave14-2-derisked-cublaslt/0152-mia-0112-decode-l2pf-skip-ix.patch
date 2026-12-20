@@ -1,0 +1,161 @@
+From 0e25e6d5cdaebff79b8dcc1e2a7f8fb50ed75d79 Mon Sep 17 00:00:00 2001
+From: OSSLab <noreply@users.noreply.github.com>
+Subject: [PATCH] dsv41: port Mia 0112 omit unused ix_wq_b from decode site .x
+ L2PF when iotaSelects skips indexer
+
+---
+ zig/src/families/deepseek_v41/block.zig       |  4 +-
+ .../families/deepseek_v41/block_prefetch.zig  | 51 +++++++++++++++++++
+ zig/src/families/deepseek_v41/forward.zig     |  2 +
+ zig/src/families/deepseek_v41/l2pf.zig        | 27 +++++++++-
+ 4 files changed, 82 insertions(+), 2 deletions(-)
+
+diff --git a/zig/src/families/deepseek_v41/block.zig b/zig/src/families/deepseek_v41/block.zig
+index f56e735098..1cf5b3014f 100644
+--- a/zig/src/families/deepseek_v41/block.zig
++++ b/zig/src/families/deepseek_v41/block.zig
+@@ -430,12 +430,14 @@ pub const Emitter = struct {
+ 
+     pub const linSrcs = block_prefetch.linSrcs;
+     pub const l2pfSources = block_prefetch.l2pfSources;
++    pub const l2pfSourcesNoIx = block_prefetch.l2pfSourcesNoIx;
+     pub const srcSizes = block_prefetch.srcSizes;
+     pub const take = block_prefetch.take;
+     pub const prefetchO = block_prefetch.prefetchO;
+     pub const paced = block_prefetch.paced;
+     pub const prefetchF = block_prefetch.prefetchF;
+     pub const prefetchX = block_prefetch.prefetchX;
++    pub const prefetchXDecode = block_prefetch.prefetchXDecode;
+ 
+     const Group = struct { ws: []const []const u8, ks: []const i64, ns: []const i64 };
+ 
+@@ -553,7 +555,7 @@ pub const Emitter = struct {
+             try e.glue("exchange", &.{ try e.buf("L.part", .{}, .bf16, &.{ e.n, D }), try e.buf("w.recv.attn", .{}, .bf16, &.{ e.o.world, e.n, D }) });
+             try moe.mhc(e, L, "hc_ffn", .boundary);
+             try moe.moe(e, L);
+-            if (i + 1 < layers.len) try e.prefetchX(layers[i + 1]);
++            if (i + 1 < layers.len) try e.prefetchXDecode(layers[i + 1]);
+             // `r1` (MOE_BF16): down_combine stores the partial as bf16, the exchange takes it as is
+             if (e.o.r1)
+                 try e.glue("exchange", &.{ try e.buf("L.moe", .{}, .bf16, &.{ e.n, D }), try e.buf("w.recv.moe", .{}, .bf16, &.{ e.o.world, e.n, D }) })
+diff --git a/zig/src/families/deepseek_v41/block_prefetch.zig b/zig/src/families/deepseek_v41/block_prefetch.zig
+index 74f2b5df1f..7971938491 100644
+--- a/zig/src/families/deepseek_v41/block_prefetch.zig
++++ b/zig/src/families/deepseek_v41/block_prefetch.zig
+@@ -2,6 +2,9 @@
+ 
+ const std = @import("std");
+ const block = @import("block.zig");
++const block_index = @import("block_index.zig");
++const buffers = @import("buffers.zig");
++const config = @import("config.zig");
+ const Emitter = block.Emitter;
+ const L2Src = block.Emitter.L2Src;
+ const L2Site = block.Emitter.L2Site;
+@@ -113,3 +116,51 @@ pub fn prefetchX(e: *Emitter, nxt: u32) !void {
+     if (e.o.format == .release_fp8) return;
+     try e.paced(try e.fmt("s.L{d}.pf.x", .{nxt}), e.take(try e.srcSizes(try e.l2pfSources(nxt, .x))));
+ }
++
++/// Site "x" for an indexer layer whose indexer is skipped at short context: xGroup + wq_b only (omits unused ix_wq_b).
++pub fn l2pfSourcesNoIx(e: *Emitter, L: u32) ![]const L2Src {
++    var out: std.ArrayList(L2Src) = .empty;
++    const xg = try e.xGroup(L);
++    try e.linSrcs(&out, xg.ws, xg.ks, xg.ns);
++    const qg = try e.qGroup(L);
++    if (qg.ws.len > 0) try e.linSrcs(&out, qg.ws[0..1], qg.ks[0..1], qg.ns[0..1]);
++    return out.items;
++}
++
++/// Reads TF_DSV41_L2PF_SKIP_IX (default true; kept out of block.Options so persistent session identity stays stable).
++pub fn skipIxEnabled() bool {
++    const raw = std.c.getenv("TF_DSV41_L2PF_SKIP_IX") orelse return true;
++    const s = std.mem.trim(u8, std.mem.span(raw), " \t");
++    if (s.len == 0) return true;
++    return !(std.mem.eql(u8, s, "0") or std.ascii.eqlIgnoreCase(s, "false") or std.ascii.eqlIgnoreCase(s, "off"));
++}
++
++/// Registers persistent "s.L<i>.pf.x.noix" table buffers in `p` so short-context decode programs can bind them.
++pub fn addShortTables(p: *buffers.Plan, a: std.mem.Allocator, cfg: *const config.Config, w: *const block.Widths, o: block.Options, layers: []const u32) !void {
++    if (o.format == .release_fp8 or !o.idx_iota or !skipIxEnabled()) return;
++    var e: Emitter = .{ .a = a, .cfg = cfg, .w = w, .o = o, .n = 1, .start = 0 };
++    for (layers) |L| {
++        const md = cfg.mode(L);
++        if (md != .full and md != .reindex) continue;
++        const rows = e.take(try e.srcSizes(try l2pfSourcesNoIx(&e, L)));
++        if (rows <= 0) continue;
++        const role = try std.fmt.allocPrint(p.a, "s.L{d}.pf.x.noix", .{L});
++        const bytes: u64 = @intCast(rows * 16);
++        const g = try p.sizes.getOrPut(p.a, role);
++        if (!g.found_existing) {
++            g.value_ptr.* = bytes;
++        } else {
++            g.value_ptr.* = @max(g.value_ptr.*, bytes);
++        }
++    }
++}
++
++/// Site "x" for decode: omits unused ix_wq_b when decode attention skips the indexer at short context.
++pub fn prefetchXDecode(e: *Emitter, nxt: u32) !void {
++    if (e.o.format == .release_fp8) return;
++    if (skipIxEnabled() and block_index.iotaSelects(e, nxt)) {
++        try e.paced(try e.fmt("s.L{d}.pf.x.noix", .{nxt}), e.take(try e.srcSizes(try l2pfSourcesNoIx(e, nxt))));
++        return;
++    }
++    try e.paced(try e.fmt("s.L{d}.pf.x", .{nxt}), e.take(try e.srcSizes(try e.l2pfSources(nxt, .x))));
++}
+diff --git a/zig/src/families/deepseek_v41/forward.zig b/zig/src/families/deepseek_v41/forward.zig
+index 28e084604b..a157b67fe1 100644
+--- a/zig/src/families/deepseek_v41/forward.zig
++++ b/zig/src/families/deepseek_v41/forward.zig
+@@ -211,6 +211,8 @@ pub const Forward = struct {
+     pub fn plan(f: *Forward, buckets: []const u32) !buffers.Plan {
+         var p: buffers.Plan = .{ .a = f.arena.allocator() };
+         for (buckets) |n| try p.add(try f.program(n));
++        if (f.stage_rank == null and !f.front_stage)
++            try @import("block_prefetch.zig").addShortTables(&p, f.arena.allocator(), f.cfg, f.widths, f.opts, try f.backbone(f.arena.allocator()));
+         for (buckets) |n| f.planned_rows = @max(f.planned_rows, n);
+         return p;
+     }
+diff --git a/zig/src/families/deepseek_v41/l2pf.zig b/zig/src/families/deepseek_v41/l2pf.zig
+index c1200e46a5..ae7fd9b22e 100644
+--- a/zig/src/families/deepseek_v41/l2pf.zig
++++ b/zig/src/families/deepseek_v41/l2pf.zig
+@@ -180,8 +180,33 @@ fn fill(gpa: std.mem.Allocator, f: *fwd.Forward, weights: *const load.Weights, s
+         try cuda.DeviceBuffer.upload(.{ .d = r.d, .ptr = table, .len = 16 * spans.items.len }, 0, std.mem.sliceAsBytes(words));
+         p.tables += 1;
+     };
++    var noix_tables: usize = 0;
++    for (try f.backbone(a)) |L| {
++        const md = f.cfg.mode(L);
++        if (md != .full and md != .reindex) continue;
++        const role = try std.fmt.bufPrint(&nb, "s.L{d}.pf.x.noix", .{L});
++        const table = r.addressOf(role) orelse continue;
++        const srcs = try e.l2pfSourcesNoIx(L);
++        const at = try a.alloc(?Located, srcs.len);
++        for (srcs, at) |x, *y| y.* = try locate(r, weights, x);
++        var spans: std.ArrayList(Span) = .empty;
++        try take(&spans, a, srcs, at, f.opts.l2pf_budget);
++        const want = rowsOf(srcs, f.opts.l2pf_budget);
++        if (spans.items.len != want) {
++            log.err("l2pf: {s} resolves {d} spans, the emitter's table holds {d}", .{ role, spans.items.len, want });
++            return error.L2pfTable;
++        }
++        const words = try a.alloc(i64, 2 * spans.items.len);
++        for (spans.items, 0..) |sp, i| {
++            words[2 * i] = @intCast(sp.addr);
++            words[2 * i + 1] = @intCast(sp.bytes);
++        }
++        try cuda.DeviceBuffer.upload(.{ .d = r.d, .ptr = table, .len = 16 * spans.items.len }, 0, std.mem.sliceAsBytes(words));
++        p.tables += 1;
++        noix_tables += 1;
++    }
+     r.l2pf = &p.side;
+-    log.info("l2pf: bulk, {d:.1} MiB a site, {d} tables (o {d:.1} / f {d:.1} / x {d:.1} MiB), sites x / f paced at {d} GB/s on {d} CTAs, windows <= {d} rows, a side stream", .{ mib(f.opts.l2pf_budget), p.tables, mib(p.bytes[0]), mib(p.bytes[1]), mib(p.bytes[2]), f.opts.l2pf_pace_gbps, f.opts.l2pf_pace_ctas, s.rows });
++    log.info("l2pf: bulk, {d:.1} MiB a site, {d} tables (o {d:.1} / f {d:.1} / x {d:.1} MiB, skip_ix={} {d} tables), sites x / f paced at {d} GB/s on {d} CTAs, windows <= {d} rows, a side stream", .{ mib(f.opts.l2pf_budget), p.tables, mib(p.bytes[0]), mib(p.bytes[1]), mib(p.bytes[2]), @import("block_prefetch.zig").skipIxEnabled(), noix_tables, f.opts.l2pf_pace_gbps, f.opts.l2pf_pace_ctas, s.rows });
+     return p;
+ }
+ 
+-- 
+2.43.0
+

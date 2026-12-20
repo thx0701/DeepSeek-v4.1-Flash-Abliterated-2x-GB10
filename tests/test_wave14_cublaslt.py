@@ -17,14 +17,33 @@ class Wave14CublasLtTests(unittest.TestCase):
             "0148-mia-float-linear-engram-wkv.patch",
             "0149-mia-exl3-v2-markov-and-ape.patch",
             "0150-osslab-fast-plain-bf16-cublaslt.patch",
+            "0151-mia-0111-roce-td-ext-verbs-inline.patch",
+            "0152-mia-0112-decode-l2pf-skip-ix.patch",
+            "0153-osslab-engram-iouring-flush-hardening.patch",
+            "0154-mia-0114-tool-choice-none-keep-prompt-tools.patch",
+            "0155-mia-0117-deliver-decode-before-finals.patch",
         ]
         for name in expected:
             p = PATCH_DIR / name
             self.assertTrue(p.is_file(), f"missing {name}")
             text = p.read_text(encoding="utf-8")
             self.assertIn("diff --git ", text)
-            self.assertIn("Subject: [PATCH]", text)
+            self.assertIn("Subject: [PATCH", text)
             self.assertIsNone(PRIVATE_PAT.search(text), f"private string found in {name}")
+
+    def test_0151_to_0155_key_markers_and_vision_recovery(self):
+        self.assertIn("inflight_wait_ns", (PATCH_DIR / "0151-mia-0111-roce-td-ext-verbs-inline.patch").read_text(encoding="utf-8"))
+        self.assertIn("pf.x.noix", (PATCH_DIR / "0152-mia-0112-decode-l2pf-skip-ix.patch").read_text(encoding="utf-8"))
+        self.assertIn("flushRing", (PATCH_DIR / "0153-osslab-engram-iouring-flush-hardening.patch").read_text(encoding="utf-8"))
+        self.assertIn("prompt_tools", (PATCH_DIR / "0154-mia-0114-tool-choice-none-keep-prompt-tools.patch").read_text(encoding="utf-8"))
+        self.assertIn("deliverReady", (PATCH_DIR / "0155-mia-0117-deliver-decode-before-finals.patch").read_text(encoding="utf-8"))
+        for vp in ("vision/jpeg_recovery.py", "vision/image_processor.py"):
+            p = PATCH_DIR / vp
+            self.assertTrue(p.is_file(), f"missing {vp}")
+            text = p.read_text(encoding="utf-8")
+            self.assertIsNone(PRIVATE_PAT.search(text), f"private string found in {vp}")
+            r = subprocess.run(["python3", "-m", "py_compile", str(p)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_0150_converts_only_plain_and_uses_per_stream_workspaces(self):
         text = (PATCH_DIR / "0150-osslab-fast-plain-bf16-cublaslt.patch").read_text(encoding="utf-8")

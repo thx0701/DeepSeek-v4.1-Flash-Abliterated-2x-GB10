@@ -15,12 +15,12 @@
 | 項目 | 設定值 |
 | --- | --- |
 | 引擎基底 | `jayleaton/deepseek-v41-tensorfold-spark` @ `cf71d81`（Wave 14.2，含 PR #116 / #117） |
-| 疊加補丁 | `0148-mia-float-linear-engram-wkv.patch`、`0149-mia-exl3-v2-markov-and-ape.patch`、`0150-osslab-fast-plain-bf16-cublaslt.patch`（`config/tensorfold.patches = 0150`，`LIBPROOF PASS`） |
+| 疊加補丁 | `0148`–`0150` cuBLASLt ＋ 移植 Mia `v1.5.0`/`v1.5.1` 補丁 `0151–0155`（`config/tensorfold.patches = 0155`，`config/tensorfold.tree = dd30e183a780cad265d351ba9b1a3bfe0dbec822`，`LIBPROOF PASS`） |
 | 權重來源 | `Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.5bpw`（SHA `39a7fb0eab3928c3542736e44738dcc3071d818e`，171.37 GiB，66 檔全數 SHA256 驗證） |
 | 必備預處理資產 | 對應 `2.5bpw` 產生之 `engram-token-map.bin` ＋ 113/113 `sm_121` Triton AOT cubins |
-| 執行期旗標（KL-clean 8K 預設） | `TF_DSV41_FLOAT_LINEAR=1`、`TF_DSV41_SLOTS=8`、`TF_DSV41_CONTEXT=1048576`、`KV_SPLIT=0`、`TF_DSV41_DEFAULT_EFFORT=high`、`STALL_EXIT_S=300`、`TF_DSV41_VISION_ADDR=127.0.0.1:18950` |
-| Vision Sidecar | `nvcr.io/nvidia/pytorch:26.07-py3` 跑 `vision_encoder.py`（`--preload --cache-mib 0 --max-images 50 --max-rows 40000`） |
-| 啟動日誌關鍵確認 | `plain_blas: cuBLASLt BF16 Tensor Core GEMM enabled (4x8 MiB per-stream workspaces)` |
+| 執行期旗標（調優後 E4） | `TF_DSV41_FLOAT_LINEAR=1`、`TF_DSV41_SLOTS=8`、`TF_DSV41_CONTEXT=1048576`、`TF_DSV41_POOL_TOKENS=1800000`、`TF_DSV41_SESSION_RAM_MIB=2048`、`DOCKER_SECCOMP=config/seccomp-io-uring.json`、`TF_DSV41_ENGRAM_DEDUP=1`、`TF_DSV41_TOKEN_CACHE=1`、`TF_DSV41_PF_DENSE_FP8=1`、`TF_DSV41_MHC_PF_FP8_COMM=1`、`KV_SPLIT=0`、`--max-tokens 262144`、`TF_DSV41_DEFAULT_EFFORT=high`、`STALL_EXIT_S=300`、`TF_DSV41_VISION_ADDR=127.0.0.1:18950` |
+| Vision Sidecar | `nvcr.io/nvidia/pytorch:26.07-py3` 跑 `vision_encoder.py`（`--preload --cache-mib 0 --max-images 50 --max-rows 40000`，含 EXIF 轉正與隔離子行程 `jpeg_recovery.py`） |
+| 啟動日誌關鍵確認 | `plain_blas: cuBLASLt BF16 Tensor Core GEMM enabled`、`ext-verbs/TD inline<=924B`、`skip_ix=true 8 tables`、`io_uring on` |
 
 > **切換映像後請清除舊 `calib-zig`**：讓 Wave 14.2 重新量測 cuBLASLt 下的 verify 延遲表，投機解碼深度才會對應新速度曲線最佳化。
 
@@ -74,7 +74,28 @@
 | 多模態視覺 PNG（2 題） | **2 / 2（100%）** | **2 / 2（100%）** | 純藍圖與紅綠上下分區圖兩端全對 |
 | **總計** | **23 / 26**（有效 **23 / 24 = 95.8%**） | **24 / 26**（有效 **24 / 24 = 100%**） | 另在測速段 68.1K NIAH：Mac 一字不差，GX10 於隨機碼多出一個連字號（`OSS-LAB-...`） |
 
-## 5. 尚未驗證範圍
+## 5. `B0 → E1 → E2 → E3 → E4` 設定調優與 `0151–0155` 補丁 A/B 實測
 
-- 尚未執行 131K 超長文壓測、8 併發滿槽壓測與 24 小時連續高負載 soak test。
-- 補丁 `0150` 僅在 `jayleaton` Wave 14.2（`cf71d81`）＋ `2.5bpw DERISKED` 雙 GB10 上實測通過；升級上游新 commit 時需確認 `cuda_weights.zig`、`float_linear.zig` 與 `kernels_replay.zig` 上下文是否變動。
+在 `0150` 上線後進一步對容器 `io_uring`、KV Pool、RAM 熱快取、FP8 Prefill、Mia `v1.5.0`/`v1.5.1` 精選補丁（`0151–0155`）與 Vision 截斷 JPEG 恢復進行同條件 A/B 實測，**只保留確定有效且零精度退化的項目（E4）**：
+
+| 測項（`temperature=0`） | **B0（`0150` 原基準）** | **E1（設定零損）** | **E2（＋FP8 Prefill）** | **E3（v2＋CPUSET/MINB4）** | **E4（最終擇優上線）** | **E4 相對 B0** |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| **Matched Short（103→256）** | `108.74 tok/s` | `110.27 tok/s` | *(負載干擾)* | `108.43 tok/s` | **`110.70 tok/s`** | **+1.8%（歷史新高）** |
+| **Matched Context TTFT** | `0.7167s` | `0.7171s` | `0.7304s` | `0.6433s` | **`0.6408s`** | **-10.6% TTFT** |
+| **繁中 Prose（→256）** | `55.79 tok/s` | `54.67 tok/s` | *(負載干擾)* | `54.08 tok/s` | **`56.34 tok/s`** | **+1.0%（歷史新高）** |
+| **4 路併發程式碼（4×256）** | `194.55` / `263.1ms` | `193.90` / `271.0ms` | `163.47` / `263.3ms` | `187.04` / `282.9ms` | **`192.64` / `262.3ms`** | gap 最低（較 E3 奪回 `+5.6`） |
+| **40.7K 冷 Prefill** | `4,417.3` (`9.21s`) | `4,517.3` (`9.01s`) | `5,499.0` (`7.40s`) | `5,564.1` (`7.31s`) | **`5,530.2 tok/s` (`7.36s`)** | **+25.2%（PASS）** |
+| **105.5K 冷 Prefill** | `4,527.3` (`23.30s`) | `4,610.5` (`22.88s`) | `5,563.6` (`18.96s`) | `5,897.1` (`17.89s`) | **`5,854.5 tok/s` (`18.02s`)** | **+29.3%（PASS）** |
+| **100K 三針加總 Prefill** | `4,510.3` (`22.37s`) | `4,567.6` (`22.09s`) | `4,733.8` (`21.31s`) | `5,832.6` (`17.30s`) | **`5,812.8 tok/s` (`17.36s`)** | **+28.9%（PASS）** |
+| **3×85K 多對話切換 TTFT** | `0.601s / 0.607s` | `0.307s / 0.301s` | `0.438s / 0.422s` | `0.314s / 0.309s` | **`0.316s / 0.316s`** | **-47.4%（1.9× 快）** |
+| **`tool_choice="none"` 快取** | `0 / 472` (`0.656s`) | `0 / 472` (`0.416s`) | `0 / 474` (`1.312s`) | `2,592 / 2,619` (`0.291s`) | **`2,592 / 2,622` (`0.294s`)** | **0% → 98.9%（2.2× 快）** |
+| **Vision PNG / 截斷 JPEG** | PASS / **FAIL** | PASS / **PASS** | PASS / **PASS** | PASS / **PASS** | **PASS / PASS** | 隔離子行程恢復 |
+| **客觀準確性回歸** | 核心全過 | 核心全過（SHA 一致） | 核心 `5/5` | 核心 `5/5`＋擴大 `12/12` | **核心 `5/5`＋擴大 `12/12`** | **100% 滿分無退化** |
+| **壓測後 `MemAvailable`** | `7.45 / 9.65 GiB` | `11.05 / 12.79 GiB` | `8.46 / 9.44 GiB` | `11.56 / 12.95 GiB` | **`11.43 / 12.92 GiB`** | 餘裕充裕 |
+
+- **實測捨棄**：`CPUSET_CPUS=6-10,15-19` 與 `TF_DSV41_DENSE3_MINB4=1`（引擎本身已自動把 RoCE proxy/bulk/plan-link 綁於 X925 大核，強制鎖核反而讓 Engram 8-thread LUT decode 併發搶核而掉速）。
+
+## 6. 尚未驗證範圍
+
+- 尚未執行 131K–1M 滿窗壓測、8 併發滿槽長文壓測與 24 小時連續高負載 soak test。
+- 補丁 `0150–0155` 僅在 `jayleaton` Wave 14.2（`cf71d81`）＋ `2.5bpw DERISKED` 雙 GB10 上實測通過；升級上游新 commit 時需確認 `cuda_weights.zig`、`float_linear.zig`、`roce_verbs.zig` 與 `block_prefetch.zig` 上下文是否變動。

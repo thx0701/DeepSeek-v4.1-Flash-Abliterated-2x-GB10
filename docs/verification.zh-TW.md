@@ -32,8 +32,8 @@ git diff --check
 
 同樣只更新文件與建議參數，沒有改補丁程式碼。上述可重複檢查命令重跑通過，脫敏掃描涵蓋新增段落。記憶體帳取自兩台實機 `free`、`/proc/meminfo`、`nvidia-smi` 與引擎啟動日誌；110K 長文、多圖重現與修正、短題與看圖題、自動成對拉起都在原雙 GB10 實測。未跑滿 1M、未重跑全套測速。
 
-## 2026-12-20 更新（Wave 14.2＋`0150` cuBLASLt＋1214 2.5bpw DERISKED 與 Mac Studio 對比）
+## 2026-12-20 更新（Wave 14.2＋`0150` cuBLASLt＋`0151–0155` 調優版）
 
-- 新增 [patches/wave14-2-derisked-cublaslt](../patches/wave14-2-derisked-cublaslt/README.zh-TW.md)（`0148`/`0149`/`0150` 補丁＋參數化 `start-pair.sh`）、[docs/wave14-2-derisked-25bpw.zh-TW.md](wave14-2-derisked-25bpw.zh-TW.md) 與單元測試 `tests/test_wave14_cublaslt.py`（驗證補丁格式、僅轉換 `*.plain` 不動 `.ix_wp`、4×8 MiB per-stream workspace、`start-pair.sh` 語法與全量脫敏掃描）。
-- 實機數據均於雙 DGX Spark（`tensorfold-dsv41:w14.2-derisked-fast-compat`，`LIBPROOF PASS`）與 Mac Studio M3 Ultra 512G（`oMLX 0.8.6rc2 + omlx-steer + oQ4e`）同條件實測取得，包含 `0150` 補丁前後 calibration／5 題 greedy 對照、Matched Short／Context／Prose／2 併發／26.6K／68.1K 冷 Prefill 與 26 題自動化準確性驗證（Python `exec()` 實跑、數學數論邏輯、長文多針計算、JSON／Tool Call／零簡體繁中與多模態視覺）。
-- 尚未驗證：131K 超長文、8 併發滿槽壓測、24 小時 soak test 與在另一組第三方空機從零重跑 CUDA build。
+- 新增 [patches/wave14-2-derisked-cublaslt](../patches/wave14-2-derisked-cublaslt/README.zh-TW.md)（`0148`–`0155` 補丁、Vision `jpeg_recovery.py`/`image_processor.py` 與參數化 `start-pair.sh`）、[docs/wave14-2-derisked-25bpw.zh-TW.md](wave14-2-derisked-25bpw.zh-TW.md) 與單元測試 `tests/test_wave14_cublaslt.py`（驗證補丁格式、僅轉換 `*.plain` 不動 `.ix_wp`、4×8 MiB per-stream workspace、`0151–0155` 補丁與 Vision 恢復檔案、`start-pair.sh` 語法與全量脫敏掃描）。
+- 實機數據均於雙 DGX Spark（`w14.2-derisked-fast-compat` 與調優後 `w14.2-derisked-fast-v2-compat`，皆 `LIBPROOF PASS`）與 Mac Studio M3 Ultra 512G（`oMLX 0.8.6rc2 + omlx-steer + oQ4e`）同條件實測取得，包含 `0150` 補丁前後 calibration／5 題 greedy 對照、`B0 → E1 → E2 → E3 → E4` 全項 A/B 調優（Matched Short/Context/Prose/4 併發/40.7K–105.5K 冷 Prefill/3×85K 熱快取切換/`tool_choice="none"`/截斷 JPEG）與核心 `5/5`＋擴大 `12/12`／26 題自動化準確性驗證。
+- 尚未驗證：131K–1M 滿窗壓力、8 併發滿槽壓測、24 小時 soak test 與在另一組第三方空機從零重跑 CUDA build。
