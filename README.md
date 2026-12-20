@@ -1,18 +1,32 @@
 # DeepSeek V4.1 Flash 去限制配方：雙 DGX Spark／GX10
 
-> **現行主力精度**：**EXL3 2.70 bpw**（mixed-K EXL3 + MXFP8）＋ 原廠 **FP8** `attn.wo_b`（layers 10–35 去限制嫁接）＋ **FP8 KV Cache**（**1M 視窗**／KV cache 6 GiB＝`1,716,913 tokens` 容量）
+> **2026-12-20 現行主力配方**：**TensorFold Wave 14.2（PR #116）＋ OSSLab `0150` cuBLASLt BF16 補丁** ＋ **`DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.5bpw`**（**1M 視窗**、`SLOTS=8`、原生 Vision、Tool Calling 與思考模式；雙機閒置 `MemAvailable` **`17.2 / 17.9 GiB`**）
 >
-> **現行主力實測速度**（2× DGX Spark／GB10，`cached=0`；2026-12-07 S7 500K／DSpark `k=5` 實測，1M／`k=3` 尚未重跑全套測速）：短題單流 **`83.10 tok/s`**（峰值 `84.87`）｜ 改檔重構 **`95.29 tok/s`**（可選 C5 **`118.01`**）｜ 結構化 JSON **`109.04 tok/s`** ｜ 3-stream 併發 **`147.19+ tok/s`** ｜ Cold 64K Prefill **`16.98s`（`3,832 tok/s`）**
+> **現行主力實測速度**（2× DGX Spark／GB10，`cached=0`，2026-12-20）：Matched Short **`109.64 tok/s`**（TTFT `0.342s`，歷史新高）｜ Matched Context **`112.87 tok/s`**（TTFT `0.708s`）｜ 繁中 Prose **`59.56 tok/s`** ｜ 2 併發總吞吐 **`140.11 tok/s`** ｜ Cold 26.6K／68.1K Prefill **`4,554 / 4,691 tok/s`**（68K 僅 `14.52s`）｜ 跨平台對比 Mac Studio M3 Ultra 512G（`oMLX + oQ4e`）快 **1.37×–4.45×**，26 題客觀自動驗證有效題率 **`23/24`（95.8%）vs Mac `24/24`（100%）**。
 
-兩台 NVIDIA DGX Spark／GB10（各 128 GB 統一記憶體、雙軌 200GbE RoCEv2 直連）上部署 **DeepSeek V4.1 Flash 1017 去限制（Abliterated）權重覆層** 的實戰配方與自研加速補丁。
+兩台 NVIDIA DGX Spark／GB10（各 128 GB 統一記憶體、雙軌 200GbE RoCEv2 直連）上部署 **DeepSeek V4.1 Flash 去限制（DERISKED / Abliterated）** 的實戰配方、自研加速補丁與跨平台實測數據。
 
-**2026-12-13 更新**：路線 A S7 正式改為 **1M context**（`max_model_len 1,048,576`、DSpark `k=3`），並把 Engram chunk 0 改為同步讀取（`DSV41_ENGRAM_ASYNC_CHUNK0=0`），用來降低長文快取續接時的 CUDA 非法記憶體存取風險。權重、精度與去限制覆層不變。細節見[路線 A 第 6 節](docs/route-a-vllm-e22.zh-TW.md#6-1m-context-與同步-engram2026-12-12-起)。
+**2026-12-20 更新（主力切換至 Wave 14.2＋`0150` cuBLASLt＋1214 2.5bpw DERISKED）**：以 [`jayleaton/deepseek-v41-tensorfold-spark`](https://github.com/jayleaton/deepseek-v41-tensorfold-spark)（Wave 14.2 / `cf71d81`）為基底，疊加 [patches/wave14-2-derisked-cublaslt](patches/wave14-2-derisked-cublaslt/README.zh-TW.md)（`0148`/`0149` 支援 Mia EXL3 v3 float-linear 權重＋`0150` 移植 Mia `0005` cuBLASLt BF16 Tensor Core GEMM 與 `0079` 4×8 MiB per-stream workspace，並保留 `.ix_wp` 為 `.f32` 相容 Wave 14.2 `TF_DSV41_RG_TC=1`），搭配 `Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.5bpw`。相較補丁前 FP64 Triton `_plain`，verify 16/64 rows 加速 **2.22×／2.86×**，單流 decode 加速 **+28%～+79%**，詳見[現行主力配方與 Mac Studio 對比報告](docs/wave14-2-derisked-25bpw.zh-TW.md)。
 
-**2026-12-14 更新**：Worker 曾因統一記憶體耗盡整台凍住。KV cache 從 8 GiB 降到 **6 GiB**（仍容納 1M 的 1.64 倍），關閉 vLLM 圖片前處理快取（`--mm-processor-cache-gb 0`，修正多圖請求 HTTP 500），兩台主機加上硬體看門狗、關 swap 與 1 GiB 記憶體保留。另附兩台記憶體帳、GPU 韌體開不了機時的冷開機做法。細節見[路線 A 第 7 節](docs/route-a-vllm-e22.zh-TW.md#7-記憶體穩定性與圖片2026-12-14-起)。
+**2026-12-13 / 12-14 歷史更新（前代 1017 vLLM 路線 A）**：路線 A S7 曾改為 1M context、同步 Engram、6 GiB KV 與關閉圖片前處理快取，並建立雙機硬體看門狗／關 swap／1 GiB `min_free_kbytes` 防呆與 GPU 韌體冷開機流程；這些主機防呆於現行 Wave 14.2 仍沿用，詳見[路線 A 文件](docs/route-a-vllm-e22.zh-TW.md)。
 
 ---
 
-## ⚡ 現行精度與實測速度總覽（2026-12-07，2× DGX Spark，`cached=0`）
+## ⚡ 2026-12-20 現行主力實測總覽（Wave 14.2＋`0150`＋2.5bpw vs 歷代與 Mac Studio）
+
+| 測項（`temperature=0`、`cached=0`） | **現行主力：Wave 14.2＋`0150`（1214 2.5bpw DERISKED）** | Mac Studio M3 Ultra 512G（`oMLX + oQ4e`） | 前代路線 A：vLLM S7（1017 2.7bpw） | 前代路線 B：Mia 雙 rail（1017 2.9bpw） |
+| --- | ---: | ---: | ---: | ---: |
+| **Matched Short（103→256 tok）** | **`109.64 tok/s`**（TTFT `0.342s`） | `58.63 tok/s`（TTFT `0.875s`） | `83.10 tok/s`（TTFT `0.14–0.20s`） | `92.64 tok/s`（TTFT `0.307s`） |
+| **Matched Context（1,735→128 tok）** | **`112.87 tok/s`**（TTFT `0.708s`） | `70.73 tok/s`（TTFT `3.628s`） | — | `87.03 tok/s`（TTFT `1.052s`） |
+| **繁中技術論述 Prose（→256 tok）** | **`59.56 tok/s`** | `43.63 tok/s` | `43.96 tok/s` *(英文 prose)* | — |
+| **多併發總吞吐** | **2-stream `140.11 tok/s`**（單路 `76.98`，`SLOTS=8`） | 2-stream `69.48 tok/s`（單路 `42.55`） | 3-stream `147.19+ tok/s` | 3-stream `141.43 tok/s` |
+| **Cold 64K–68K Prefill（`cached=0`）** | **`4,690.9 tok/s`**（68.1K 僅 `14.52s`） | `1,064.6 tok/s`（67.3K 需 `63.22s`） | `3,832 tok/s`（64K `16.98s`） | `2,398 tok/s`（64K `27.18s`） |
+| **閒置記憶體餘裕（`MemAvailable`）** | **Head `17.2` / Worker `17.9 GiB`** | 512 GiB UMA（常駐 ~288 GB） | Head `3.1–3.4` / Worker `5.4–5.7 GiB` | Head ~6.6 / Worker ~6.8 GiB |
+| **26 題自動驗證準確性（有效 24 題）** | **`23 / 24`（95.8%）**（數學 8/8、長文 3/3、Tool/JSON/繁中/視覺全滿分） | **`24 / 24`（100%）** | — | — |
+
+---
+
+## 歷史 1017 兩條路線總覽（2026-12-07，2× DGX Spark，`cached=0`）
 
 | 項目 | 路線 A：**`vLLM e22-perf7` ＋ S7 正式穩定版（現行主力）** | 路線 B：**TensorFold 雙 rail 調校（保留備援）** | 說明 |
 | --- | --- | --- | --- |
@@ -73,6 +87,8 @@
 
 | 文件 | 內容 |
 | --- | --- |
+| **[現行主力：Wave 14.2＋`0150` cuBLASLt＋1214 2.5bpw DERISKED](docs/wave14-2-derisked-25bpw.zh-TW.md)** | 2026-12-20 新主力配方參數、`0150` 補丁前後速度與 calibration 對照、2× DGX Spark vs Mac Studio M3 Ultra 512G（oQ4e）速度與 26 題準確性對比 |
+| **[Wave 14.2 `0148`–`0150` 補丁包與啟動腳本](patches/wave14-2-derisked-cublaslt/README.zh-TW.md)** | 適用 `jayleaton` Wave 14.2（`cf71d81`）的 `0148`/`0149`/`0150` cuBLASLt BF16（4×8 MiB per-stream workspace、保留 `.ix_wp` `.f32`）補丁與參數化 `start-pair.sh` |
 | [路線 A：vLLM `e22-perf7`＋S7 穩定高速配置](docs/route-a-vllm-e22.zh-TW.md) | 路線 A vs B 選型、去限制嫁接、硬化雙軌 RoCE Direct AR、長上下文缺陷修正、`A0`/`C5`/`S7` 實測對照、1M 與同步 Engram、記憶體帳與主機防呆 |
 | [vLLM 雙軌 RoCE／S7 補丁與編譯說明](patches/vllm-e22-c5/README.zh-TW.md) | 硬化版 `roce_direct_ar.{cu,py}`、S7 建議環境變數、可選 `gpu_suffix_ext.py` 與 `dspark_adaptive_b2cap.patch` |
 | [路線 B：安裝與重現](docs/setup.zh-TW.md) | TensorFold 固定來源、去限制 graft、引擎建置、雙 rail 容器與常駐監督 |
@@ -87,6 +103,8 @@
 
 ## 上游與授權
 
+- [jayleaton／deepseek-v41-tensorfold-spark](https://github.com/jayleaton/deepseek-v41-tensorfold-spark)（Wave 14.2 / PR #116 TensorFold 雙 Spark 引擎配方）。
+- [Mia-AiLab／DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.5bpw](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.5bpw) 與 [Mia 雙 Spark 1214 recipe](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks)（`0005` cuBLASLt / `0079` per-stream workspace / `0148` / `0149` 原始設計來源）。
 - [sfxnz 雙 Spark vLLM EXL3 2.7bpw recipe](https://github.com/sfxnz/DeepSeek-V4.1-Flash-1017-EXL3-2.7bpw-vLLM-2x-DGX-Spark)（`e22-perf7`；其 `vllm-exl3` 插件採 `AGPL-3.0-only`）。
 - [Mia 的雙 Spark recipe](https://github.com/MiaAI-Lab/DeepSeek-v4.1-Flash-1017-2x-DGX-Sparks)、[EAQ v1.1 模型](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1017-EXL3-EAQ-v1.1-2.9-bpw)。
 - [drowzeys／Keys 去限制覆層](https://huggingface.co/drowzeys/keys-DeepSeek-V4.1-Flash-1017-Abliterated)。
